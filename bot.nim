@@ -222,6 +222,9 @@ proc run*(self: BotInstance) {.async.} =
   asyncCheck self.watchdogLoop()
   asyncCheck self.dailyLoop()
 
+  var consecutiveFails = 0
+  var backoffMs = 4000
+
   while self.running:
     let token = self.client.token
     if token.len == 0:
@@ -229,8 +232,14 @@ proc run*(self: BotInstance) {.async.} =
       await sleepAsync(5000)
       continue
 
+    if self.ws != nil:
+      try: self.ws.close()
+      except CatchableError: discard
+      self.ws = nil
+
     let wsUrl = computeWebsocketUrl(token)
     self.status = "Conectando ao WebSocket..."
+    let connStart = epochTime()
     try:
       self.ws = await newWebSocket(wsUrl)
       self.isConnected = true
@@ -254,11 +263,28 @@ proc run*(self: BotInstance) {.async.} =
         try:
           discard await self.client.refreshAccessToken()
         except CatchableError: discard
+    finally:
+      if self.ws != nil:
+        try: self.ws.close()
+        except CatchableError: discard
+        self.ws = nil
+
+    if epochTime() - connStart > 15.0:
+      consecutiveFails = 0
+      backoffMs = 4000
+    else:
+      inc consecutiveFails
+      backoffMs = min(backoffMs * 2, 60000)
+      if consecutiveFails >= 2 and self.client.refreshToken.len > 0:
+        self.addLog("Quedas consecutivas no WebSocket. Tentando renovar token via refreshToken...")
+        try:
+          discard await self.client.refreshAccessToken()
+        except CatchableError: discard
 
     self.isConnected = false
     self.isHunting = false
     self.status = "Desconectado"
-    let reconnWait = applyJitter(4000, 0.20)
+    let reconnWait = applyJitter(backoffMs, 0.20)
     await sleepAsync(reconnWait)
 
 proc toDto*(self: BotInstance): AccountStatusDto =
