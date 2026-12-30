@@ -1,6 +1,6 @@
 import std/[asyncdispatch, base64, json, math, strformat, strutils, times, uri]
 import ws
-import types, client, stealth
+import types, client, stealth, mini_ia
 
 type
   BotInstance* = ref object
@@ -223,7 +223,8 @@ proc run*(self: BotInstance) {.async.} =
   asyncCheck self.dailyLoop()
 
   var consecutiveFails = 0
-  var backoffMs = 4000
+  var backoffMs = AjusteBase
+  var miniIa = novaMiniIaPokeIdleWorld()
 
   while self.running:
     let token = self.client.token
@@ -269,9 +270,18 @@ proc run*(self: BotInstance) {.async.} =
         except CatchableError: discard
         self.ws = nil
 
+    # Mini IA especialista: ajusta so o backoff inicial da
+    # reconexao, com limite; teto e dobra seguem como estavam.
+    let medidasIa = MedidasPokeIdleWorld(
+      falhasSeguidas: consecutiveFails.float,
+      latenciaRefreshMs: 0.0,
+      minutosConectado: (epochTime() - connStart) / 60.0,
+      contasAtivas: 1.0)
+    miniIa.registrarResultado(medidasIa,
+                              epochTime() - connStart > 15.0)
     if epochTime() - connStart > 15.0:
       consecutiveFails = 0
-      backoffMs = 4000
+      backoffMs = miniIa.backoffInicialMs(medidasIa)
     else:
       inc consecutiveFails
       backoffMs = min(backoffMs * 2, 60000)
